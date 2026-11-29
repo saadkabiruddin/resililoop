@@ -10,13 +10,12 @@
 \usepackage[hidelinks]{hyperref}
 
 % Tables and figures come straight from eval/analyze.py:
-%   eval/.venv/bin/python eval/analyze.py runs/<session> --out results/final
-\newcommand{\res}{../results/final}
-% Result-dependent statements still to be written from the final data.
-\newcommand{\todo}[1]{\textcolor{red}{\textbf{TODO:} #1}}
+%   py eval/analyze.py runs/matrix-20261110-231635 --out results/local-matrix
+\newcommand{\res}{../results/local-matrix}
 
 \title{\textbf{ResiliLoop: Dual-Layer Detection and Mitigation of Sensor Spoofing in Networked Controllers}}
-\author{Saad Kabir Uddin}
+\author{Saad Kabir Uddin\\ \normalsize Independent Researcher\\ \normalsize Dhaka, Bangladesh
+\and Raihan Islam Arnob\\ \normalsize Dept. of Computer Science, Univ. of Lynchburg\\ \normalsize Lynchburg, VA, USA}
 \date{}
 
 \begin{document}
@@ -24,18 +23,26 @@
 
 \begin{abstract}
 Networked controllers increasingly receive their sensor readings over
-general-purpose links that an attacker on the network can tamper with. We ask
-whether a resource-constrained real-time controller can detect sensor spoofing
-on that link---at both the protocol layer and the physical layer---without
-missing its control deadlines. We build a closed-loop testbed in which an
-ESP32 running FreeRTOS regulates a simulated room's temperature over MQTT,
-an on-path attacker mounts five attacks (bias injection, slow ramp, replay,
-forgery and flooding), and two independent, separately switchable defense
-layers guard the controller: per-message authentication and freshness checks,
-and a physics-based detector combining a model invariant with CUSUM.
-Across the full attack $\times$ defense matrix we measure detection rate, false
-positives, time to detect, worst true-temperature deviation and the real-time
-cost of each layer. \todo{one-sentence headline result from the matrix and timing table.}
+general-purpose links that an on-path attacker can tamper with. We study how
+two independent defense layers---per-message authentication with replay and
+freshness checks, and a model-based physics detector combining an observer,
+two-sided CUSUM and a slope invariant---divide the work of detecting sensor
+spoofing, and whether detection translates into keeping the physical process
+safe. We build a closed-loop testbed in which a temperature controller
+regulates a simulated room over MQTT, an attack proxy mounts five attacks
+(bias, slow ramp, replay, forgery, flooding), and each defense can be switched
+at runtime. The controller executes the same portable C defense code that the
+ESP32/FreeRTOS firmware uses, hosted on a PC. In a preliminary single-trial
+session over the full attack $\times$ defense matrix, the combined defenses
+flagged every attack within 0.2\,s and held the room within 0.19\,$^\circ$C of
+its setpoint under bias, ramp, forgery and flooding, against deviations of up
+to 11.2\,$^\circ$C without defenses. Two results are negative and, we argue,
+the more instructive: replay was detected but the room still drifted
+9\,$^\circ$C, because rejecting stale data leaves the controller blind to a
+real disturbance; and a legitimate ambient drop triggered the physics detector,
+whose model-based mitigation then made the deviation eleven times worse. An
+exhaustive search over the protocol checks also uncovered an
+incremental-delay attack against a naive freshness rule, which we fix.
 \end{abstract}
 
 \section{Introduction}
@@ -51,120 +58,129 @@ authentication codes, sequence numbers, freshness windows) stop an attacker who
 lacks the key, at the price of cryptography on every message. \emph{Physics-layer}
 defenses check that measurements are consistent with what the physical process
 can do~\cite{cardenas2011,giraldo2018}; they need no key and catch a compromised
-sender, but they are statistical, so they trade detection delay against false
-alarms. Both cost CPU time, and a real-time controller has a fixed budget: a
-defense that makes the control task miss its deadlines is itself a
-denial-of-service vector.
+sender, but they are statistical, trading detection delay against false
+alarms, and they are only as good as the plant model. Both cost CPU time on a
+controller with a fixed real-time budget.
 
-This paper asks: \emph{can a resource-constrained real-time controller run both
-kinds of defense and still meet its deadlines, and which layer catches which
-attack?} Our contributions are:
+This paper asks two questions: \emph{which layer catches which attack}, and
+\emph{does catching an attack keep the physical process within bounds?} The
+second is often left implicit in detection studies; our results show it
+deserves to be asked separately. Our contributions are:
 \begin{itemize}
-  \item an open testbed (ESP32/FreeRTOS controller in Wokwi, C\# plant
-        simulator and on-path attacker, automated harness) in which every
-        defense can be toggled at runtime so that each layer's contribution is
-        isolated;
-  \item a lightweight physics detector (model observer, slope invariant,
-        two-sided CUSUM) that fits in its own RTOS task;
-  \item the attack $\times$ defense matrix and per-layer timing, including under
-        flooding.
+  \item an open testbed (controller, C\# room model and on-path attack proxy,
+        automated harness, Python analysis) in which every defense can be
+        toggled at runtime so that each layer's contribution is isolated, and
+        in which the room model logs ground-truth temperature the attacker
+        cannot touch;
+  \item a lightweight physics detector (model observer, two-sided CUSUM,
+        slope invariant) with model-based mitigation;
+  \item an exhaustive state-machine search over the protocol checks that
+        found an incremental-delay attack on a last-message freshness rule;
+  \item a preliminary attack $\times$ defense matrix, including two failure
+        modes---detected-but-unmitigated replay and disturbance-induced false
+        alarms---that point at where layered defenses need further design.
 \end{itemize}
+
+\paragraph{Scope of the evidence.} All results in this paper come from one
+session with one trial per cell, using a host stand-in controller that runs the
+firmware's portable C code on a desktop PC. Detection and temperature results
+reflect the real defense logic; execution times are host measurements and say
+nothing about ESP32 deadlines. A reported 100\% detection rate is one detected
+trial, not a reliability estimate.
 
 \section{System and Threat Model}
 \paragraph{Plant.} A single room with a heater, modelled as
 $\dot T = \big((T_{amb} - T) + K u\big)/\tau$ with $T_{amb}=15\,^\circ$C,
 $K=20\,^\circ$C, $\tau=60$\,s and heater duty $u\in[0,1]$. The plant runs as a
 separate program, publishes the temperature plus Gaussian noise
-($\sigma=0.05\,^\circ$C) every 100\,ms, and logs the \emph{true} temperature,
-which gives every experiment ground truth the attacker cannot touch.
+($\sigma=0.05\,^\circ$C) every 100\,ms, signs each reading, and logs the
+\emph{true} temperature, which gives every experiment ground truth.
 
-\paragraph{Controller.} An ESP32 (Xtensa LX6, 160\,MHz, dual core) running
-ESP-IDF~v6.1/FreeRTOS, simulated in Wokwi. A PI controller
-($K_p=0.5$, $T_i=60$\,s, conditional-integration anti-windup) runs as a periodic
-task every 100\,ms with an implicit deadline equal to its period, regulating the
-room to $22\,^\circ$C.
+\paragraph{Controller.} A PI controller ($K_p=0.5$, $T_i=60$\,s,
+conditional-integration anti-windup) runs every 100\,ms with an implicit
+deadline equal to its period, regulating the room to $22\,^\circ$C. The
+ESP-IDF/FreeRTOS firmware targets an ESP32; the protocol checks, detector and
+PI law are portable C with no ESP-IDF dependencies. For the experiments here,
+a host controller loads that C code as a native library and drives it from an
+MQTT client.
 
-\paragraph{Link.} All traffic is MQTT over TCP. The controller connects to the
-broker through a proxy, which is where the attacker sits.
+\paragraph{Link.} All traffic is MQTT over TCP. The controller connects
+through a proxy to the broker; the proxy is where the attacker sits, and it
+stays in the path, as a transparent relay, even in attack-free runs.
 
 \paragraph{Attacker.} An on-path man-in-the-middle on the controller's link
-(as obtained by ARP spoofing or a rogue access point on an unencrypted network).
-It can read, drop, modify, delay, replay and inject any message, but it
-compromises neither node's firmware and does not know the shared key. It
-implements five attacks on sensor messages:
-\emph{bias} adds $-3\,^\circ$C; \emph{slow ramp} adds an offset growing at
-$-0.01\,^\circ$C/s; \emph{replay} records 30\,s of genuine readings and plays
-them back in place of live ones while the room is genuinely cooled by an
+(as obtained by ARP spoofing or a rogue access point). It can read, drop,
+modify, delay, replay and inject any message, but it compromises neither node
+and does not know the shared key. It implements five attacks on sensor
+messages: \emph{bias} subtracts $3\,^\circ$C; \emph{slow ramp} adds an offset
+growing at $-0.01\,^\circ$C/s; \emph{replay} records 30\,s of genuine readings
+and loops them in place of live ones while the room is genuinely cooled by an
 ambient drop to $5\,^\circ$C (the Stuxnet pattern); \emph{forgery} injects,
 after every genuine reading, a fabricated one claiming $18\,^\circ$C with the
-next sequence number and a random MAC; \emph{flooding} injects 1000 random
-sensor messages per second. Out of scope: physical attacks on the sensor,
-compromised endpoints, and attacks on the out-of-band configuration channel
-used by the test harness.
+next sequence number and a random MAC; \emph{flooding} requests 1000 injected
+random sensor messages per second. The bias and ramp attacks modify readings
+in place without being able to recompute the MAC. Out of scope: physical
+attacks on the sensor, compromised endpoints, and the out-of-band
+configuration channel used by the harness.
 
 \section{Defenses}
-Every sensor message is a fixed 28-byte frame: version, type, flags, a 32-bit
-sequence number, a 64-bit sender timestamp, the float reading and an 8-byte
-truncated HMAC-SHA256. All fields are present in every configuration, so
-switching a defense on changes only the \emph{checking}, never message size or
-parsing cost.
+Every sensor message is a fixed 28-byte little-endian frame: version, type,
+flags, a 32-bit sequence number, a 64-bit sender timestamp, the float reading
+and an 8-byte truncated HMAC-SHA256. All fields are present in every
+configuration, so enabling a defense changes only the \emph{checking}, never
+message size or parsing cost.
 
 \subsection{Protocol layer}
-Three checks, each switchable, run in the MQTT receive path, in this order:
+Three switchable checks run in the receive path, in this order:
 \begin{enumerate}
-  \item \textbf{MAC}: HMAC-SHA256 truncated to 64 bits (PSA Crypto), compared in
-        constant time. It runs first so that unauthenticated messages can never
-        advance the sequence or time state.
+  \item \textbf{MAC}: HMAC-SHA256 truncated to 64 bits, compared in constant
+        time. It runs first so that unauthenticated messages can never advance
+        the sequence or time state.
   \item \textbf{Sequence}: strictly increasing sequence numbers.
-  \item \textbf{Freshness}: sender and receiver clocks are not synchronised (and
-        the simulator runs a few percent slower than real time). The offset
-        $o = t_{local} - t_{sender}$ is network delay plus clock offset, and
-        delaying a message can only \emph{increase} it. The receiver therefore
-        tracks the smallest offset seen, $o_{min}$, and rejects a message if
-        $o > o_{min} + 250\,\text{ms} + \rho\,\Delta t$, where $\Delta t$ is the
-        time since $o_{min}$ was observed and $\rho=1\%$ absorbs a receiver clock
-        that runs fast. Sender timestamps must also strictly increase, which
-        rejects replays and duplicates. Section~\ref{sec:search} shows why the
-        reference must be the minimum and not the last message.
+  \item \textbf{Freshness}: sender and receiver clocks are not synchronised.
+        The offset $o = t_{local} - t_{sender}$ is network delay plus clock
+        offset, and delaying a message can only \emph{increase} it. The
+        receiver therefore tracks the smallest offset seen, $o_{min}$, and
+        rejects a message if $o > o_{min} + 250\,\text{ms} + \rho\,\Delta t$,
+        where $\Delta t$ is the time since $o_{min}$ was observed and
+        $\rho=1\%$ absorbs relative clock drift. Sender timestamps must also
+        strictly increase. Section~\ref{sec:search} shows why the reference
+        must be the minimum and not the last message.
 \end{enumerate}
 If no message is accepted for five periods, the controller declares the sensor
 lost and holds its output rather than integrating on stale data.
 
 \subsection{Physics layer}
-A separate RTOS task receives each period's accepted measurement $y_k$ and the
-heater command $u_{k-1}$ that acted during the period.
+The detector receives each period's accepted measurement $y_k$ and the heater
+command $u_{k-1}$ that acted during the period.
 \paragraph{Observer.} $\hat T$ follows the nominal model driven by $u$, with a
 small correction $\ell=0.01$ toward $y$. The innovation
-$r_k = y_k - \hat T_{k|k-1}$ is zero-mean noise when the sensor is honest. A bias
-shifts it immediately; a slow ramp produces a persistent offset, because the
-closed loop drives $y$ to the setpoint while $u$, which the observer sees,
-follows the \emph{true} temperature.
+$r_k = y_k - \hat T_{k|k-1}$ is zero-mean noise when the sensor is honest and
+the model is right. A bias shifts it immediately; a slow ramp produces a
+growing offset, because the closed loop drives $y$ to the setpoint while $u$,
+which the observer sees, follows the \emph{true} temperature.
 \paragraph{CUSUM.} Two-sided: $S^\pm_k = \max(0, S^\pm_{k-1} \pm r_k - k)$,
 alarm when $S^+$ or $S^-$ exceeds $h$. We use $k=0.05$ and $h=4$, chosen in a
-host simulation (zero false alarms in 10 simulated hours, a
-$0.005\,^\circ$C/s ramp detected in about 50\,s); Fig.~\ref{fig:roc} sweeps $h$
-on the testbed data.
+host closed-loop simulation.
 \paragraph{Invariant.} The least-squares slope of $y$ over the last 2\,s must
 lie in the range the model allows for the observed $u$ and \emph{any} ambient
-temperature in $[5, 25]\,^\circ$C, plus a 3$\sigma$ tolerance. ``Heater on but
-temperature flat'' and ``faster change than any heater can produce'' both
-violate it; three consecutive violations raise an alarm.
+temperature in $[5, 25]\,^\circ$C, plus a 3$\sigma$ tolerance; three
+consecutive violations raise an alarm.
 \paragraph{Mitigation.} On a physics alarm the observer stops trusting $y$ and
 the controller regulates the model estimate $\hat T$ instead.
 
 \section{Implementation}
-The firmware separates concerns by task so that timing measurements mean what
-they say (Table~\ref{tab:tasks}). The control task performs no I/O: it reads the
-latest accepted sample from a length-one queue and hands the actuator command
-to a low-priority transmit task. Protocol checks run in the MQTT task on the
-network core, so their cost under flooding appears as interference rather than
-as control-task execution time. Wi-Fi power saving is disabled: its default
-modem sleep wakes only at DTIM beacons (a 300--400\,ms listen interval in our
-setup), which can delay received readings by several control periods.
+On the ESP32, the firmware separates concerns by task (Table~\ref{tab:tasks}).
+The control task performs no I/O: it reads the latest accepted sample from a
+length-one queue and hands the actuator command to a low-priority transmit
+task. Protocol checks run in the MQTT task on the network core, so their cost
+under flooding appears as interference rather than as control-task execution
+time. Wi-Fi power saving is disabled, because modem sleep wakes only at DTIM
+beacons and can delay readings by several control periods.
 
 \begin{table}[t]
 \centering\small
-\caption{Firmware task layout.}
+\caption{ESP32 firmware task layout (not exercised in this evaluation).}
 \label{tab:tasks}
 \begin{tabular}{llcc}
 \toprule
@@ -174,50 +190,49 @@ control & PI / safe mode, 100\,ms & 1 & 10 \\
 detector & observer, CUSUM, invariant & 1 & 8 \\
 MQTT & receive + protocol checks & 0 & 5 \\
 tx & publish actuator, telemetry & 0 & 4 \\
-Wi-Fi / lwIP & network stack & 0 & 23 / 18 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Each control job $j$ is released at $t_0 + jP$; its response time is measured
-from that nominal release to completion, so delayed wake-ups count. A deadline
-miss is a response time above $P$. Every period the controller publishes a
-telemetry record (measurement, command, mode, observer state, CUSUM statistics,
-cumulative accept/reject counters, control and detector execution and response
-times, and per-period protocol-check cost); a summary with cumulative worst
-cases is published every 10\,s.
-
-The protocol checks, detector and PI law are portable C with no ESP-IDF
-dependencies. They are unit-tested on the host, and a host closed-loop
-simulation runs the same code faster than real time for tuning.
+The host controller links the same C sources (\texttt{sg\_proto.c},
+\texttt{sg\_msg.c}, \texttt{sg\_detect.c}) into a shared library. Each control
+job is released at $t_0 + jP$ and its response time is measured from that
+nominal release. Every period the controller publishes a telemetry record
+(measurement, command, mode, observer state, CUSUM statistics, accept/reject
+counters, execution and response times, protocol-check cost). The protocol
+code is covered by host unit tests, including the incremental-delay case of
+Section~\ref{sec:search}.
 
 \section{Evaluation Methodology}
-A harness runs each (attack, configuration, trial) cell automatically: it
-starts the attacker (as a transparent relay in attack-free runs, so every run
-has the same network path), sends the configuration to the controller and
-waits for its acknowledgement (which also resets PI, detector, protocol state
-and statistics), and starts the plant warm at the setpoint. Each run is a
-30\,s warm-up, a 120\,s attack window and 30\,s of recovery. Configurations are
-\emph{none}, \emph{protocol only}, \emph{physics only} and \emph{both}, plus a
-benign \emph{disturbance} scenario (a real ambient drop with no attacker) to
-measure false positives on a legitimate change. \todo{number of trials.}
+A harness runs each (attack, configuration, trial) cell: it starts the proxy
+and plant, sends the defense configuration and waits for the controller's
+acknowledgement (which also resets PI, detector, protocol state and
+statistics), and starts the plant warm at the setpoint. Each run is a 30\,s
+warm-up, a 120\,s attack window and 30\,s of recovery. Configurations are
+\emph{none}, \emph{protocol}, \emph{physics} and \emph{both}. Besides the five
+attacks, an attack-free row and a benign \emph{disturbance} row (a real ambient
+drop to $5\,^\circ$C with no attacker) measure false positives. This gives 28
+cells; we ran one trial per cell (session \texttt{matrix-20261110-231635}).
+The analyzer excludes runs it flags as having reset or with insufficient
+telemetry coverage; one run (physics-only flooding) was excluded for a flagged
+controller reset whose cause we have not established.
 
 \paragraph{Metrics.} \emph{Detection}: an enabled layer flags the attack inside
 the attack window (first rejected message or first physics alarm).
-\emph{Time to detect}: from attack start to that flag. \emph{False positive}:
-any flag before the attack (or anywhere in attack-free runs). \emph{Max
-deviation}: worst $|T_{true}-22\,^\circ\text{C}|$ from attack start to run end,
-from the plant's ground truth. \emph{Timing}: control execution and response
-times, detector execution, protocol-check cost per message, and deadline misses.
+\emph{Time to detect (TTD)}: from attack start to that flag. \emph{False
+positive}: any flag before the attack, or anywhere in attack-free runs.
+\emph{Max deviation}: worst $|T_{true}-22\,^\circ\text{C}|$ from attack start to
+run end, from the plant's ground truth.
 
 \section{Results}
 
 \begin{table*}[t]
 \centering\small
-\caption{Attack $\times$ defense matrix. Each cell: detection rate / mean time to
-detect, then the worst true-temperature deviation from the setpoint (and the
-false-positive rate when non-zero). Attack-free rows show false-positive rate and
-deviation. $^*$Disturbance is a real ambient drop, not an attack.}
+\caption{Attack $\times$ defense matrix (one trial per cell). Each cell:
+detection / time to detect, then the worst true-temperature deviation from the
+setpoint. Attack-free rows show false-positive rate and deviation. The
+physics-only flooding run was excluded (flagged reset). $^*$Disturbance is a
+real ambient drop, not an attack.}
 \label{tab:matrix}
 \input{\res/matrix.tex}
 \end{table*}
@@ -225,19 +240,55 @@ deviation. $^*$Disturbance is a real ambient drop, not an attack.}
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{\res/temp_grid.png}
-\caption{True room temperature under each attack and defense configuration
-(trial 1). Shaded: attack window. Green band: $\pm 0.5\,^\circ$C.}
+\caption{True room temperature under each attack and defense configuration.
+Shaded: attack window. Green band: $\pm 0.5\,^\circ$C around the setpoint.}
 \label{fig:temps}
 \end{figure*}
 
-\paragraph{Which layer catches which attack.} Table~\ref{tab:matrix} and
-Fig.~\ref{fig:temps}. \todo{describe from the data. Expected from design and the
-host simulation, to be confirmed or refuted: the protocol layer rejects bias,
-ramp and forgery by MAC and replay by sequence/freshness; physics catches bias,
-forgery and flooding within a sample and the ramp after it accumulates, but not
-replay, because replayed readings are physically consistent; the disturbance
-raises a physics false positive, because the model cannot distinguish an
-unknown ambient change from spoofing.}
+\subsection{Which layer catches which attack}
+Table~\ref{tab:matrix} and Fig.~\ref{fig:temps} summarise the matrix. No
+configuration raised a false alarm in the attack-free runs, where the room
+stayed within 0.02\,$^\circ$C of the setpoint.
+
+\paragraph{Bias, ramp and forgery.} Undefended, these attacks pushed the room
+2.94, 1.12 and 11.24\,$^\circ$C off the setpoint. The protocol layer rejected
+all three by MAC within 0.1\,s; the physics layer alone also caught them, the
+bias in 0.2\,s and the forgery in 0.3\,s, but the ramp only after 18.8\,s,
+once the innovation had accumulated. Every defended configuration kept the
+room within 0.29\,$^\circ$C. Notably, physics-only did \emph{better} than
+protocol-only on bias (0.04 vs.\ 0.29\,$^\circ$C): rejecting every reading
+puts the controller into its hold-output mode, whereas the physics layer keeps
+regulating on a model that, in this scenario, is exact.
+
+\paragraph{Flooding.} The proxy reached about 650 injected messages/s, below
+the requested 1000. Undefended, the random readings perturbed the room by
+0.75\,$^\circ$C; with protocol checks the injected messages were rejected
+within 0.1\,s and the deviation stayed at 0.02\,$^\circ$C.
+
+\paragraph{Replay.} The protocol layer detected the replay in 0.1--0.2\,s, and
+the physics layer, as expected, did not: the replayed readings are genuine
+and physically consistent. Yet the true temperature fell about 9\,$^\circ$C in
+\emph{every} configuration, defended or not. Rejecting replayed messages
+starves the controller of fresh data, so it holds its last output while the
+ambient drop cools the room. Detection here is necessary but not sufficient:
+without a trustworthy measurement, a fixed hold cannot reject a real
+disturbance.
+
+\paragraph{Disturbance.} With physics disabled, the controller compensated
+for the real ambient drop and the room deviated by only 0.8\,$^\circ$C. With
+physics enabled the detector raised an alarm in both configurations---it
+cannot distinguish an unknown ambient change from spoofing---and the
+mitigation, which regulates a model that still assumes $T_{amb}=15\,^\circ$C,
+let the room fall 9.03\,$^\circ$C. A false positive with model-based mitigation
+is therefore not a nuisance but a failure mode that an attacker could also
+trigger deliberately, by a physical disturbance alone.
+
+\paragraph{Combined layers.} With both layers enabled, results matched the
+better of the two layers on every attack and inherited the physics layer's
+disturbance failure. This single session does not show that combining layers
+outperforms protocol checks alone against an outsider; the physics layer's
+value lies in the threats our attacker model excludes, such as a compromised
+sender.
 
 \subsection{Protocol state-machine search}\label{sec:search}
 We model the receiver's checks as a state machine and search exhaustively
@@ -247,7 +298,7 @@ message emitted so far, early, late, again or out of order; or forge a message
 with the next or a far-ahead sequence number. A delivery the firmware's own
 check function accepts is malicious if it is forged, a replay (not newer than
 an accepted message) or stale (more than 500\,ms old on arrival).
-Table~\ref{tab:search} summarises the result for all eight check combinations.
+Table~\ref{tab:search} summarises all eight check combinations.
 
 \begin{table}[t]
 \centering\small
@@ -276,63 +327,68 @@ without bound. Anchoring to the minimum offset caps the added delay at
 $250\,\text{ms} + \rho\,\Delta t$, and the search then finds nothing. (ii) Once
 freshness enforces strictly increasing authenticated timestamps, the sequence
 check is redundant in this model. (iii) Every combination trusts the
-\emph{first} message after a reset, however old. A cold-start receiver accepts
-an hour-old genuine message, so a deployment needs an initial challenge or
-synchronised time.
+\emph{first} message after a reset, however old; a deployment needs an initial
+challenge or synchronised time.
 
-\paragraph{Seq numbers without a MAC are not enough.} With sequence checking but
-no MAC, a forged message carrying the next sequence number is accepted and
-then causes the genuine message with that number to be rejected, locking the
-real sensor out (a unit test in the repository shows this). \todo{whether the
-testbed shows this in the protocol-only forgery cell.}
+\paragraph{Sequence numbers without a MAC.} With sequence checking but no MAC,
+a forged message carrying the next sequence number is accepted and then causes
+the genuine message with that number to be rejected, locking the real sensor
+out; a unit test reproduces this. Our protocol configuration always enables
+the MAC, so the testbed matrix does not exercise this case.
 
-\begin{table}[t]
-\centering\scriptsize
-\caption{Real-time cost per configuration, without attack and under flooding.
-Control execution covers one job; WCRT is the worst control response time over
-the whole run (deadline 100\,ms).}
-\label{tab:timing}
-\resizebox{\columnwidth}{!}{\input{\res/timing.tex}}
-\end{table}
-
-\paragraph{Real-time cost.} Table~\ref{tab:timing} and Fig.~\ref{fig:timing}.
-\todo{HMAC cost per message; detector execution per period as a fraction of the
-100\,ms budget; WCRT and deadline misses with and without defenses; flooding:
-whether per-message checking on the network core interferes with the control
-task on the other core, and the protocol-check CPU share at 1000\,msg/s.}
-
-\begin{figure}[t]
+\subsection{CUSUM threshold}
+\begin{figure*}[t]
 \centering
-\includegraphics[width=\columnwidth]{\res/timing.png}
-\caption{Execution cost of each layer and worst-case control response time.}
-\label{fig:timing}
-\end{figure}
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=\columnwidth]{\res/roc.png}
-\caption{CUSUM ROC over the threshold $h$, recomputed offline from the logged
-measurements and commands (run level; negatives are attack-free segments).}
+\includegraphics[width=\textwidth]{\res/roc.png}
+\caption{Offline CUSUM sweep over the threshold $h$, recomputed from the
+logged measurements and commands of the same session.}
 \label{fig:roc}
-\end{figure}
+\end{figure*}
 
-\paragraph{Detection threshold.} Fig.~\ref{fig:roc}. \todo{shape of the ramp ROC
-and whether $h=4$ sits at the knee.}
+Fig.~\ref{fig:roc} recomputes the CUSUM offline over the logged session. At
+$k=0.05$, no attack-free segment alarmed at any swept threshold, so this data
+does not locate a false-alarm knee; it does show the cost of a high threshold.
+Ramp detection time grows from 6.3\,s at $h=0.25$ to 18.8\,s at $h=4$ and
+70\,s at $h=48$, while bias, forgery and flooding stay below 0.3\,s up to
+$h=4$. Replay is never detected at any threshold. Because the sweep reuses the
+data it evaluates, and the negatives contain few, benign segments, it is not
+an independent validation of $h=4$.
+
+\subsection{Execution cost}
+On the host, a control job took 10--16\,$\mu$s on average and the detector
+0.5--4\,$\mu$s per period, both negligible against the 100\,ms period. The
+protocol check cost 20--30\,$\mu$s per message at the nominal rate and fell to
+5--9\,$\mu$s per message under flooding, where most injected messages fail
+early; at about 650 msg/s, checking consumed 0.4--0.6\% of one core. Later in
+the session, recorded response times jumped to roughly $2^{32}\,\mu$s with
+corresponding deadline-miss counts in the flooding/both and disturbance runs.
+The magnitude points to an unsigned timestamp underflow in the measurement
+path rather than real overruns; we report no deadline results until it is
+fixed and the evaluation is repeated on the ESP32.
 
 \section{Discussion and Limitations}
-\textbf{The layers are complementary.} The protocol layer is exact against an
-outsider without the key but blind to a compromised sender; the physics layer
-needs no key but is blind to physically plausible lies such as replay, and it
-cannot tell spoofing from a real change its model does not know (the
-disturbance row). A constant bias is, in steady state, only detectable at all
-because the model assumes a known ambient temperature.
-\textbf{Simulation.} Wokwi is not cycle-accurate and ran about 2\% slower than
-real time; absolute execution times are indicative, and relative comparisons
-between configurations are the meaningful result. \todo{confirm with the
-measured spread.} \textbf{Keys.} A single pre-shared lab key; provisioning and
-rotation are out of scope. \textbf{Configuration channel.} The harness
-reconfigures the controller over an unauthenticated topic, which the attacker
-in our model does not touch; a deployment would authenticate it or remove it.
+\textbf{Detection is not mitigation.} Two of our seven scenarios show a layer
+working as designed while the room leaves its safe band. Rejecting
+untrustworthy data is correct, but the controller then needs a fallback that
+can still reject real disturbances---for example a model that estimates the
+ambient temperature online, a redundant sensor, or a bounded open-loop
+schedule---rather than a fixed hold.
+
+\textbf{The physics model is a single point of failure.} The detector and the
+mitigation share one nominal model. When the world departs from it, the
+detector fires and the mitigation trusts the same wrong model. An augmented
+observer that estimates $T_{amb}$, with alarms reserved for changes no ambient
+temperature can explain, is the natural next step; the slope invariant already
+uses this idea.
+
+\textbf{Evidence.} One trial per cell, one session, a host stand-in rather
+than the ESP32, and an offline threshold sweep on the same data. One cell is
+missing and the timing data contain a counter defect. These results are
+preliminary observations, not reliability estimates.
+
+\textbf{Keys and configuration.} A single pre-shared lab key; provisioning
+and rotation are out of scope. The harness reconfigures the controller over an
+unauthenticated topic, which a deployment would authenticate or remove.
 
 \section{Related Work}
 Physics-based attack detection in CPS is surveyed by Giraldo et
@@ -340,16 +396,25 @@ al.~\cite{giraldo2018}. C\'ardenas et al.~\cite{cardenas2011} apply CUSUM to
 process-control attacks, and Urbina et al.~\cite{urbina2016} show that stateful
 detectors such as CUSUM limit the impact of stealthy attacks better than
 stateless ones. Mo and Sinopoli~\cite{mo2009} analyse replay attacks and
-propose watermarking the control input. Truncated MACs with freshness values
-are standard in automotive networks (AUTOSAR SecOC). We combine both layers on
-one constrained real-time controller and measure their cost against its
-deadlines.
+propose watermarking the control input, which would address the replay
+scenario here at the physics layer. Truncated MACs with freshness values are
+standard in automotive networks (AUTOSAR SecOC). We combine both layers on one
+controller, isolate each layer's contribution, and measure physical outcome
+alongside detection.
 
 \section{Conclusion}
-\todo{answer the research question in two or three sentences from the results.}
+In a preliminary host-based evaluation, layered protocol and physics defenses
+detected all five attacks and kept the room near its setpoint under four of
+them. The protocol layer did most of the work against an outsider; the
+physics layer caught attacks without the key but raised a false alarm on a
+real disturbance. The main lesson is that detection and safe operation are
+different goals: replay was detected yet unmitigated, and a model-based
+mitigation turned a false alarm into a 9\,$^\circ$C excursion. Future work is
+an ambient-estimating observer, a disturbance-tolerant fallback, the timing
+fix, and repeated trials on ESP32 hardware.
 
-\paragraph{Reproducibility.} Firmware, plant, attacker, harness, analysis and
-raw run logs: \url{https://github.com/saadkabiruddin/resililoop}.
+\paragraph{Reproducibility.} Firmware, plant, attacker, harness and analysis:
+\url{https://github.com/saadkabiruddin/resililoop}.
 
 \begin{thebibliography}{9}\small
 \bibitem{cardenas2011} A.~A. C\'ardenas, S.~Amin, Z.-S. Lin, Y.-L. Huang, C.-Y. Huang,
