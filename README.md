@@ -139,11 +139,12 @@ the attack window; green marks the ±0.5 C band around the 22 C setpoint. The
 replay and disturbance panels show the uncorrected ambient drop described
 below.*
 
-![Offline CUSUM ROC sweep over threshold h](results/local-matrix/roc.png)
+![CUSUM time to detect against threshold h](results/local-matrix/ttd_vs_h.png)
 
-*Offline CUSUM threshold sweep over the same logged session; it is not an
-independent validation experiment. The timing plot (`timing.png`) is omitted
-here because of the counter anomaly noted below.*
+*Offline CUSUM threshold sweep over the same logged session (k = 0.05); it
+is not an independent validation experiment. Generated from `roc.csv` by
+`eval/plot_threshold.py`. The timing plot (`timing.png`) is omitted here
+because of the timestamp overflow noted below.*
 
 **Known limitations in this session:**
 
@@ -153,11 +154,17 @@ here because of the counter anomaly noted below.*
 - A legitimate ambient drop triggered physics alarms in both physics-enabled
   configurations. Their deviation was about 9.03 C, versus about 0.8 C with
   physics disabled. Disturbance handling and model-based mitigation need work.
+- Later response-time values jump by 2^32 microseconds (about 4.29 billion),
+  with matching deadline counts. The cause was a 32-bit overflow in the host
+  controller: it computed each job's release time from a 32-bit unsigned
+  product of the period index and the period, which wraps after about 71.6
+  minutes of uptime. The values are measurement artifacts, not overruns. The
+  bug is fixed in `firmware/test/hostctl/Program.cs`, but this snapshot was
+  recorded before the fix. Do not use it for deadline claims. The ESP32
+  firmware already computes release times in 64 bits.
 - The physics-only flooding cell was excluded because the analyzer flagged a
-  controller reset. The cause has not been established.
-- Later response-time values jump to roughly 4.29 billion microseconds, with
-  anomalous deadline counts. These indicate a suspected timing/counter defect
-  that needs investigation. Do not use this snapshot for deadline claims.
+  controller reset. The wrap happened during that run, so the release-time
+  clock stepped backwards; it was not a real controller restart.
 - Multiple trials and hardware measurements remain future validation work.
   This session does not establish that combining defenses always outperforms
   protocol checks alone.

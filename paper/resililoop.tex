@@ -51,13 +51,13 @@ reports, a controller computes, an actuator acts. If the sensor's messages can
 be altered in transit, the controller can be steered into driving the physical
 process anywhere the attacker likes while believing everything is
 fine---the core of the Stuxnet attack, which replayed normal-looking readings
-while the plant was being damaged.
+while the plant was being damaged~\cite{langner2011}.
 
 Two families of defenses exist. \emph{Protocol-layer} defenses (message
 authentication codes, sequence numbers, freshness windows) stop an attacker who
 lacks the key, at the price of cryptography on every message. \emph{Physics-layer}
 defenses check that measurements are consistent with what the physical process
-can do~\cite{cardenas2011,giraldo2018}; they need no key and catch a compromised
+can do~\cite{cardenas2011,giraldo2018,humayed2017}; they need no key and catch a compromised
 sender, but they are statistical, trading detection delay against false
 alarms, and they are only as good as the plant model. Both cost CPU time on a
 controller with a fixed real-time budget.
@@ -133,7 +133,7 @@ message size or parsing cost.
 \subsection{Protocol layer}
 Three switchable checks run in the receive path, in this order:
 \begin{enumerate}
-  \item \textbf{MAC}: HMAC-SHA256 truncated to 64 bits, compared in constant
+  \item \textbf{MAC}: HMAC-SHA256~\cite{rfc2104} truncated to 64 bits, compared in constant
         time. It runs first so that unauthenticated messages can never advance
         the sequence or time state.
   \item \textbf{Sequence}: strictly increasing sequence numbers.
@@ -159,7 +159,7 @@ $r_k = y_k - \hat T_{k|k-1}$ is zero-mean noise when the sensor is honest and
 the model is right. A bias shifts it immediately; a slow ramp produces a
 growing offset, because the closed loop drives $y$ to the setpoint while $u$,
 which the observer sees, follows the \emph{true} temperature.
-\paragraph{CUSUM.} Two-sided: $S^\pm_k = \max(0, S^\pm_{k-1} \pm r_k - k)$,
+\paragraph{CUSUM.} Two-sided~\cite{page1954}: $S^\pm_k = \max(0, S^\pm_{k-1} \pm r_k - k)$,
 alarm when $S^+$ or $S^-$ exceeds $h$. We use $k=0.05$ and $h=4$, chosen in a
 host closed-loop simulation.
 \paragraph{Invariant.} The least-squares slope of $y$ over the last 2\,s must
@@ -171,13 +171,26 @@ the controller regulates the model estimate $\hat T$ instead.
 
 \begin{table*}[t]
 \centering\small
-\caption{Attack $\times$ defense matrix (one trial per cell). Each cell:
-detection / time to detect, then the worst true-temperature deviation from the
-setpoint. Attack-free rows show false-positive rate and deviation. The
-physics-only flooding run was excluded (flagged reset). $^*$Disturbance is a
-real ambient drop, not an attack.}
+\caption{Attack $\times$ defense matrix, one trial per cell. Each cell gives
+whether the enabled defenses flagged the attack and the time to detect, then
+the worst true-temperature deviation from the setpoint. For the attack-free
+rows, the first line says whether any defense raised an alarm. With a single
+trial, ``Detected'' is one observation, not a rate. $^*$Disturbance is a real
+ambient drop, not an attack.}
 \label{tab:matrix}
-\input{\res/matrix.tex}
+\begin{tabular}{lcccc}
+\toprule
+Scenario & No defense & Protocol & Physics & Both \\
+\midrule
+No attack & \makecell{No alarm\\0.02\,$^\circ$C} & \makecell{No alarm\\0.02\,$^\circ$C} & \makecell{No alarm\\0.02\,$^\circ$C} & \makecell{No alarm\\0.02\,$^\circ$C} \\
+Bias & \makecell{Missed\\2.94\,$^\circ$C} & \makecell{Detected, 0.08\,s\\0.29\,$^\circ$C} & \makecell{Detected, 0.23\,s\\0.04\,$^\circ$C} & \makecell{Detected, 0.07\,s\\0.18\,$^\circ$C} \\
+Slow ramp & \makecell{Missed\\1.12\,$^\circ$C} & \makecell{Detected, 0.13\,s\\0.13\,$^\circ$C} & \makecell{Detected, 18.78\,s\\0.13\,$^\circ$C} & \makecell{Detected, 0.15\,s\\0.12\,$^\circ$C} \\
+Replay & \makecell{Missed\\8.41\,$^\circ$C} & \makecell{Detected, 0.17\,s\\8.93\,$^\circ$C} & \makecell{Missed\\8.98\,$^\circ$C} & \makecell{Detected, 0.14\,s\\9.00\,$^\circ$C} \\
+Forgery & \makecell{Missed\\11.24\,$^\circ$C} & \makecell{Detected, 0.11\,s\\0.01\,$^\circ$C} & \makecell{Detected, 0.33\,s\\0.06\,$^\circ$C} & \makecell{Detected, 0.08\,s\\0.02\,$^\circ$C} \\
+Flooding & \makecell{Missed\\0.75\,$^\circ$C} & \makecell{Detected, 0.07\,s\\0.02\,$^\circ$C} & \makecell{excluded\\(flagged reset)} & \makecell{Detected, 0.03\,s\\0.01\,$^\circ$C} \\
+Disturbance$^*$ & \makecell{No alarm\\0.80\,$^\circ$C} & \makecell{No alarm\\0.81\,$^\circ$C} & \makecell{False alarm\\9.03\,$^\circ$C} & \makecell{False alarm\\9.03\,$^\circ$C} \\
+\bottomrule
+\end{tabular}
 \end{table*}
 
 \section{Implementation}
@@ -253,7 +266,7 @@ stayed within 0.02\,$^\circ$C of the setpoint.
 
 \paragraph{Bias, ramp and forgery.} Undefended, these attacks pushed the room
 2.94, 1.12 and 11.24\,$^\circ$C off the setpoint. The protocol layer rejected
-all three by MAC within 0.1\,s; the physics layer alone also caught them, the
+all three by MAC within 0.13\,s; the physics layer alone also caught them, the
 bias in 0.2\,s and the forgery in 0.3\,s, but the ramp only after 18.8\,s,
 once the innovation had accumulated. Every defended configuration kept the
 room within 0.29\,$^\circ$C. Notably, physics-only did \emph{better} than
@@ -284,20 +297,16 @@ let the room fall 9.03\,$^\circ$C. A false positive with model-based mitigation
 is therefore not a nuisance but a failure mode that an attacker could also
 trigger deliberately, by a physical disturbance alone.
 
-\paragraph{Combined layers.} With both layers enabled, results matched the
-better of the two layers on every attack and inherited the physics layer's
-disturbance failure. This single session does not show that combining layers
-outperforms protocol checks alone against an outsider; the physics layer's
-value lies in the threats our attacker model excludes, such as a compromised
-sender.
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=\textwidth]{\res/roc.png}
-\caption{Offline CUSUM sweep over the threshold $h$, recomputed from the
-logged measurements and commands of the same session.}
-\label{fig:roc}
-\end{figure*}
+\paragraph{Combined layers.} With both layers enabled, every attack was
+detected, and the deviations were broadly comparable to those of the
+individual layers without consistently improving on them. On bias, for
+example, both layers held the room within 0.18\,$^\circ$C, against
+0.04\,$^\circ$C for physics alone and 0.29\,$^\circ$C for protocol alone. The
+combination also inherited the physics layer's
+disturbance failure. This single session therefore does not show that
+combining layers outperforms either layer alone against an outsider; the
+physics layer's value lies in threats our attacker model excludes, such as a
+compromised sender.
 
 \subsection{Protocol state-machine search}\label{sec:search}
 We model the receiver's checks as a state machine and search exhaustively
@@ -333,7 +342,13 @@ the \emph{last accepted} one. The search found an \emph{incremental delay}
 attack against it: delay message $n$ by 250\,ms, $n{+}1$ by 500\,ms, $n{+}2$ by
 550\,ms. Each step looks fresh relative to its predecessor, so the delay grows
 without bound. Anchoring to the minimum offset caps the added delay at
-$250\,\text{ms} + \rho\,\Delta t$, and the search then finds nothing. (ii) Once
+$250\,\text{ms} + \rho\,\Delta t$, and the search then finds no malicious
+sequence within its 1.4\,s horizon. This is a bounded result, not a proof:
+because the drift allowance $\rho\,\Delta t$ grows with the time since
+$o_{min}$ was observed, the tolerated delay also grows slowly over long
+periods without a new minimum, and an attacker could exploit that slack.
+Periodically refreshing $o_{min}$, or bounding $\Delta t$, would close this
+gap. (ii) Once
 freshness enforces strictly increasing authenticated timestamps, the sequence
 check is redundant in this model. (iii) Every combination trusts the
 \emph{first} message after a reset, however old; a deployment needs an initial
@@ -347,14 +362,31 @@ the MAC, so the testbed matrix does not exercise this case.
 
 \subsection{CUSUM threshold}
 
-Fig.~\ref{fig:roc} recomputes the CUSUM offline over the logged session. At
-$k=0.05$, no attack-free segment alarmed at any swept threshold, so this data
-does not locate a false-alarm knee; it does show the cost of a high threshold.
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{\res/ttd_vs_h.png}
+\caption{Mean CUSUM time to detect against the threshold $h$ ($k=0.05$, log
+scales), recomputed offline from the logged measurements and commands.
+Replay is never detected and is not shown.}
+\label{fig:roc}
+\end{figure}
+
+We recompute the CUSUM offline from each run's logged measurements and
+commands, sweeping $h$ at $k=0.05$ (Fig.~\ref{fig:roc}). Negatives are the 23
+attack-free segments of the session: the four attack-free runs and the
+pre-attack warm-up of each valid attack run. The disturbance runs are left
+out, since their alarm is already reported in Table~\ref{tab:matrix}. No
+negative segment alarmed at any swept threshold, so this data cannot locate a
+false-alarm knee; it only shows the cost of a higher threshold. A detection
+requires the attacked readings to reach the detector, which happens only in
+the runs without the protocol layer: two runs per attack (one for flooding,
+after the excluded run). Times are averaged over those runs.
+
 Ramp detection time grows from 6.3\,s at $h=0.25$ to 18.8\,s at $h=4$ and
-70\,s at $h=48$, while bias, forgery and flooding stay below 0.3\,s up to
-$h=4$. Replay is never detected at any threshold. Because the sweep reuses the
-data it evaluates, and the negatives contain few, benign segments, it is not
-an independent validation of $h=4$.
+70\,s at $h=48$, while bias, forgery and flooding stay at or below 0.26\,s up
+to $h=4$. Replay is never detected at any threshold. Because the sweep reuses
+the data it evaluates, with few and benign negatives, it is not an independent
+validation of $h=4$.
 
 \subsection{Execution cost}\label{sec:cost}
 On the host, a control job took 10--16\,$\mu$s on average and the detector
@@ -399,16 +431,22 @@ and rotation are out of scope. The harness reconfigures the controller over an
 unauthenticated topic, which a deployment would authenticate or remove.
 
 \section{Related Work}
-Physics-based attack detection in CPS is surveyed by Giraldo et
-al.~\cite{giraldo2018}. C\'ardenas et al.~\cite{cardenas2011} apply CUSUM to
-process-control attacks, and Urbina et al.~\cite{urbina2016} show that stateful
-detectors such as CUSUM limit the impact of stealthy attacks better than
-stateless ones. Mo and Sinopoli~\cite{mo2009} analyse replay attacks and
-propose watermarking the control input, which would address the replay
-scenario here at the physics layer. Truncated MACs with freshness values are
-standard in automotive networks (AUTOSAR SecOC). We combine both layers on one
-controller, isolate each layer's contribution, and measure physical outcome
-alongside detection.
+Surveys of CPS security~\cite{humayed2017} and of physics-based attack
+detection~\cite{giraldo2018} frame the two families of defense we combine.
+C\'ardenas et al.~\cite{cardenas2011} apply CUSUM~\cite{page1954} to
+process-control attacks, and Urbina et al.~\cite{urbina2016} show that
+stateful detectors such as CUSUM limit the impact of stealthy attacks better
+than stateless ones. On the control-theoretic side, Pasqualetti et
+al.~\cite{pasqualetti2013} characterise attacks that no monitor can detect,
+Fawzi et al.~\cite{fawzi2014} bound how many corrupted sensors a system can
+tolerate while still estimating its state, and Teixeira et
+al.~\cite{teixeira2015} model adversaries by their system knowledge and
+resources. Mo and Sinopoli~\cite{mo2009} analyse replay attacks and propose
+watermarking the control input, developed further in~\cite{mo2015}; this would
+address the replay scenario here at the physics layer. Truncated MACs with
+freshness values are standard in automotive networks through AUTOSAR
+SecOC~\cite{autosar_secoc}. We combine both layers on one controller, isolate
+each layer's contribution, and measure physical outcome alongside detection.
 
 \section{Conclusion}
 In a preliminary host-based evaluation, layered protocol and physics defenses
@@ -424,7 +462,7 @@ fix, and repeated trials on ESP32 hardware.
 \paragraph{Reproducibility.} Firmware, plant, attacker, harness and analysis:
 \url{https://github.com/saadkabiruddin/resililoop}.
 
-\begin{thebibliography}{9}\small
+\begin{thebibliography}{99}\small
 \bibitem{cardenas2011} A.~A. C\'ardenas, S.~Amin, Z.-S. Lin, Y.-L. Huang, C.-Y. Huang,
   and S.~Sastry, ``Attacks against process control systems: risk assessment,
   detection, and response,'' in \emph{Proc. ACM ASIACCS}, 2011.
@@ -438,6 +476,30 @@ fix, and repeated trials on ESP32 hardware.
   CCS}, 2016.
 \bibitem{mo2009} Y.~Mo and B.~Sinopoli, ``Secure control against replay attacks,''
   in \emph{Proc. Allerton Conference on Communication, Control, and Computing}, 2009.
+\bibitem{mo2015} Y.~Mo, S.~Weerakkody, and B.~Sinopoli, ``Physical authentication
+  of control systems: designing watermarked control inputs to detect counterfeit
+  sensor outputs,'' \emph{IEEE Control Systems Magazine}, vol.~35, no.~1,
+  pp.~93--109, 2015.
+\bibitem{pasqualetti2013} F.~Pasqualetti, F.~D\"orfler, and F.~Bullo, ``Attack
+  detection and identification in cyber-physical systems,'' \emph{IEEE
+  Transactions on Automatic Control}, vol.~58, no.~11, pp.~2715--2729, 2013.
+\bibitem{fawzi2014} H.~Fawzi, P.~Tabuada, and S.~Diggavi, ``Secure estimation and
+  control for cyber-physical systems under adversarial attacks,'' \emph{IEEE
+  Transactions on Automatic Control}, vol.~59, no.~6, pp.~1454--1467, 2014.
+\bibitem{teixeira2015} A.~Teixeira, I.~Shames, H.~Sandberg, and K.~H. Johansson,
+  ``A secure control framework for resource-limited adversaries,''
+  \emph{Automatica}, vol.~51, 2015.
+\bibitem{humayed2017} A.~Humayed, J.~Lin, F.~Li, and B.~Luo, ``Cyber-physical
+  systems security---a survey,'' \emph{IEEE Internet of Things Journal},
+  vol.~4, no.~6, pp.~1802--1831, 2017.
+\bibitem{langner2011} R.~Langner, ``Stuxnet: dissecting a cyberwarfare weapon,''
+  \emph{IEEE Security \& Privacy}, vol.~9, no.~3, 2011.
+\bibitem{page1954} E.~S. Page, ``Continuous inspection schemes,''
+  \emph{Biometrika}, vol.~41, no.~1/2, pp.~100--115, 1954.
+\bibitem{rfc2104} H.~Krawczyk, M.~Bellare, and R.~Canetti, ``HMAC: keyed-hashing
+  for message authentication,'' RFC~2104, IETF, 1997.
+\bibitem{autosar_secoc} AUTOSAR, ``Specification of secure onboard
+  communication,'' AUTOSAR Classic Platform, document no.~654.
 \end{thebibliography}
 
 \end{document}

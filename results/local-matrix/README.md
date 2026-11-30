@@ -14,9 +14,14 @@ One trial per cell; 28 planned cells, 27 included in the aggregate.
 flags. A 100% rate here represents a single trial, not an estimated reliability.
 
 These files are preserved as generated. In particular, the timing tables and
-plots contain anomalous response times near 2^32 microseconds and deadline
-counts. They are diagnostic artifacts, not evidence of hardware timing or
-schedulability. The analyzer's reset flag has not been independently confirmed.
+plots contain response times inflated by 2^32 microseconds, with matching
+deadline counts. They come from a 32-bit release-time overflow in the host
+controller (fixed after this session; see the repository README) and are
+measurement artifacts, not evidence of hardware timing or schedulability. The
+same wrap caused the analyzer's reset flag on the physics-only flooding run.
+
+`ttd_vs_h.png` was added later from `roc.csv` with `eval/plot_threshold.py`;
+it is the threshold figure used in the paper.
 
 Replay detection did not prevent large temperature deviations. Legitimate
 ambient disturbances triggered false alarms with physics enabled and poor
