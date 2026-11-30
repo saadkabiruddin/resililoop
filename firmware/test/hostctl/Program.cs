@@ -80,7 +80,7 @@ try
 {
     for (uint k = 1; await timer.WaitForNextTickAsync(cts.Token); k++)
     {
-        long release = t0 + k * 100_000;
+        long release = t0 + (long)k * 100_000;
         long start = NowUs();
         (float Y, uint Id, uint Epoch)? s;
         uint[] rxSnap;

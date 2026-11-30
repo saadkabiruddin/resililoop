@@ -169,6 +169,17 @@ consecutive violations raise an alarm.
 \paragraph{Mitigation.} On a physics alarm the observer stops trusting $y$ and
 the controller regulates the model estimate $\hat T$ instead.
 
+\begin{table*}[t]
+\centering\small
+\caption{Attack $\times$ defense matrix (one trial per cell). Each cell:
+detection / time to detect, then the worst true-temperature deviation from the
+setpoint. Attack-free rows show false-positive rate and deviation. The
+physics-only flooding run was excluded (flagged reset). $^*$Disturbance is a
+real ambient drop, not an attack.}
+\label{tab:matrix}
+\input{\res/matrix.tex}
+\end{table*}
+
 \section{Implementation}
 On the ESP32, the firmware separates concerns by task (Table~\ref{tab:tasks}).
 The control task performs no I/O: it reads the latest accepted sample from a
@@ -203,6 +214,14 @@ counters, execution and response times, protocol-check cost). The protocol
 code is covered by host unit tests, including the incremental-delay case of
 Section~\ref{sec:search}.
 
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{\res/temp_grid.png}
+\caption{True room temperature under each attack and defense configuration.
+Shaded: attack window. Green band: $\pm 0.5\,^\circ$C around the setpoint.}
+\label{fig:temps}
+\end{figure*}
+
 \section{Evaluation Methodology}
 A harness runs each (attack, configuration, trial) cell: it starts the proxy
 and plant, sends the defense configuration and waits for the controller's
@@ -215,7 +234,8 @@ drop to $5\,^\circ$C with no attacker) measure false positives. This gives 28
 cells; we ran one trial per cell (session \texttt{matrix-20261110-231635}).
 The analyzer excludes runs it flags as having reset or with insufficient
 telemetry coverage; one run (physics-only flooding) was excluded for a flagged
-controller reset whose cause we have not established.
+controller reset, which we trace to a timestamp overflow in the host
+controller (Section~\ref{sec:cost}) rather than a real restart.
 
 \paragraph{Metrics.} \emph{Detection}: an enabled layer flags the attack inside
 the attack window (first rejected message or first physics alarm).
@@ -225,25 +245,6 @@ positive}: any flag before the attack, or anywhere in attack-free runs.
 run end, from the plant's ground truth.
 
 \section{Results}
-
-\begin{table*}[t]
-\centering\small
-\caption{Attack $\times$ defense matrix (one trial per cell). Each cell:
-detection / time to detect, then the worst true-temperature deviation from the
-setpoint. Attack-free rows show false-positive rate and deviation. The
-physics-only flooding run was excluded (flagged reset). $^*$Disturbance is a
-real ambient drop, not an attack.}
-\label{tab:matrix}
-\input{\res/matrix.tex}
-\end{table*}
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=\textwidth]{\res/temp_grid.png}
-\caption{True room temperature under each attack and defense configuration.
-Shaded: attack window. Green band: $\pm 0.5\,^\circ$C around the setpoint.}
-\label{fig:temps}
-\end{figure*}
 
 \subsection{Which layer catches which attack}
 Table~\ref{tab:matrix} and Fig.~\ref{fig:temps} summarise the matrix. No
@@ -289,6 +290,14 @@ disturbance failure. This single session does not show that combining layers
 outperforms protocol checks alone against an outsider; the physics layer's
 value lies in the threats our attacker model excludes, such as a compromised
 sender.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{\res/roc.png}
+\caption{Offline CUSUM sweep over the threshold $h$, recomputed from the
+logged measurements and commands of the same session.}
+\label{fig:roc}
+\end{figure*}
 
 \subsection{Protocol state-machine search}\label{sec:search}
 We model the receiver's checks as a state machine and search exhaustively
@@ -337,13 +346,6 @@ out; a unit test reproduces this. Our protocol configuration always enables
 the MAC, so the testbed matrix does not exercise this case.
 
 \subsection{CUSUM threshold}
-\begin{figure*}[t]
-\centering
-\includegraphics[width=\textwidth]{\res/roc.png}
-\caption{Offline CUSUM sweep over the threshold $h$, recomputed from the
-logged measurements and commands of the same session.}
-\label{fig:roc}
-\end{figure*}
 
 Fig.~\ref{fig:roc} recomputes the CUSUM offline over the logged session. At
 $k=0.05$, no attack-free segment alarmed at any swept threshold, so this data
@@ -354,7 +356,7 @@ $h=4$. Replay is never detected at any threshold. Because the sweep reuses the
 data it evaluates, and the negatives contain few, benign segments, it is not
 an independent validation of $h=4$.
 
-\subsection{Execution cost}
+\subsection{Execution cost}\label{sec:cost}
 On the host, a control job took 10--16\,$\mu$s on average and the detector
 0.5--4\,$\mu$s per period, both negligible against the 100\,ms period. The
 protocol check cost 20--30\,$\mu$s per message at the nominal rate and fell to
@@ -362,9 +364,14 @@ protocol check cost 20--30\,$\mu$s per message at the nominal rate and fell to
 early; at about 650 msg/s, checking consumed 0.4--0.6\% of one core. Later in
 the session, recorded response times jumped to roughly $2^{32}\,\mu$s with
 corresponding deadline-miss counts in the flooding/both and disturbance runs.
-The magnitude points to an unsigned timestamp underflow in the measurement
-path rather than real overruns; we report no deadline results until it is
-fixed and the evaluation is repeated on the ESP32.
+We traced this to the host controller, which computed each job's release
+time from a 32-bit unsigned product of the period index and the period; the
+product wraps after about 71.6 minutes of controller uptime, inflating every
+later response time by $2^{32}\,\mu$s. The wrap occurred during the
+physics-only flooding run, where the release-time clock stepped backwards and
+the analyzer flagged a reset. The affected values are measurement artifacts,
+not overruns; we report no deadline results until the fix is applied and the
+evaluation is repeated on the ESP32.
 
 \section{Discussion and Limitations}
 \textbf{Detection is not mitigation.} Two of our seven scenarios show a layer
@@ -383,7 +390,8 @@ uses this idea.
 
 \textbf{Evidence.} One trial per cell, one session, a host stand-in rather
 than the ESP32, and an offline threshold sweep on the same data. One cell is
-missing and the timing data contain a counter defect. These results are
+missing and the later timing data are affected by a timestamp overflow in
+the host controller. These results are
 preliminary observations, not reliability estimates.
 
 \textbf{Keys and configuration.} A single pre-shared lab key; provisioning
